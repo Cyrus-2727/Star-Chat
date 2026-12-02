@@ -4,6 +4,11 @@ let currentUserAvatar = null;
 let currentTab = 'friends';
 let allFriends = [];
 let allUsers = [];
+let displayedMessageIds = [];
+let messageRequest = 0;
+let sendingMessage = false;
+const hosted = document.body.dataset.transport === 'poll';
+const uploadLimit = Number(document.body.dataset.uploadLimit);
 
 const emojiData = {
     smile: ['😀', '😃', '😄', '😁', '😆', '😅', '🤣', '😂', '🙂', '😊', '😇', '🥰', '😍', '🤩', '😘', '😗', '😚', '😙', '😋', '😛', '😜', '🤪', '😝', '🤑', '🤗', '🤭', '🤫', '🤔', '🤐', '🤨', '😐', '😑', '😶', '😏', '😒', '🙄', '😬', '🤥', '😌', '😔', '😪', '🤤', '😴', '😷', '🤒', '🤕', '🤢', '🤮', '🤧', '🥵', '🥶', '🥴', '😵', '🤯'],
@@ -18,7 +23,11 @@ document.addEventListener('DOMContentLoaded', () => {
     loadFriends();
     loadFriendRequestCount();
     loadCurrentUserAvatar();
-    initSocket();
+    if (hosted) {
+        scheduleRefresh();
+    } else {
+        initSocket();
+    }
 
     const messageInput = document.getElementById('messageInput');
     const sendBtn = document.getElementById('sendBtn');
@@ -68,13 +77,17 @@ function loadCurrentUserAvatar() {
 function updateUserAvatarDisplay(avatarUrl) {
     const userAvatar = document.getElementById('userAvatar');
     if (userAvatar && avatarUrl) {
-        userAvatar.innerHTML = `<img src="${avatarUrl}" alt="头像">`;
+        userAvatar.innerHTML = `<img src="${escapeHtml(avatarUrl)}" alt="头像">`;
     }
 }
 
 function handleAvatarSelect(e) {
     const file = e.target.files[0];
     if (!file) return;
+    if (uploadLimit && file.size > uploadLimit) {
+        alert('头像不能超过 4 MiB。');
+        return;
+    }
 
     const formData = new FormData();
     formData.append('avatar', file);
@@ -141,17 +154,15 @@ function saveNickname() {
 }
 
 function initSocket() {
-    socket = io('http://localhost:9999');
+    socket = io();
 
     socket.on('connect', () => {
         socket.emit('join');
     });
 
     socket.on('receive_message', (message) => {
-        console.log('Received message:', message);
         if (selectedUser && message.sender_id === selectedUser.id) {
-            displayMessage(message);
-            scrollToBottom();
+            loadMessages(selectedUser.id);
         }
     });
 
@@ -176,6 +187,35 @@ function initSocket() {
         alert(`${data.friend_nickname} 接受了你的好友请求`);
         loadFriends();
     });
+}
+
+async function scheduleRefresh() {
+    let refreshNumber = 0;
+    async function refresh() {
+        if (!document.hidden) {
+            const requests = [];
+            if (selectedUser) requests.push(loadMessages(selectedUser.id));
+            if (refreshNumber++ % 3 === 0) {
+                requests.push(loadFriendRequestCount());
+                if (currentTab === 'friends') requests.push(loadFriends());
+                if (currentTab === 'requests') requests.push(loadFriendRequests());
+            }
+            await Promise.allSettled(requests);
+        }
+        setTimeout(refresh, 4000);
+    }
+    setTimeout(refresh, 4000);
+}
+
+async function postJson(url, data) {
+    const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data)
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || '请求失败');
+    return result;
 }
 
 function switchTab(tab) {
@@ -204,7 +244,7 @@ function switchTab(tab) {
 }
 
 function loadFriends() {
-    fetch('/api/friends')
+    return fetch('/api/friends')
         .then(response => response.json())
         .then(friends => {
             allFriends = friends;
@@ -213,7 +253,7 @@ function loadFriends() {
 }
 
 function loadFriendRequestCount() {
-    fetch('/api/friend-requests/count')
+    return fetch('/api/friend-requests/count')
         .then(response => response.json())
         .then(data => {
             const requestsTab = document.querySelector('.tab-btn[onclick="switchTab(\'requests\')"]');
@@ -261,7 +301,7 @@ function getLastMessage(friendId, callback) {
 }
 
 function loadFriendRequests() {
-    fetch('/api/friend-requests')
+    return fetch('/api/friend-requests')
         .then(response => response.json())
         .then(requests => {
             renderFriendRequests(requests);
@@ -271,15 +311,10 @@ function loadFriendRequests() {
 function handleSearch() {
     const query = document.getElementById('searchInput').value.trim();
     const resultsDiv = document.getElementById('searchResults');
-    const emptyDiv = document.getElementById('searchEmpty');
-
     if (!query) {
-        emptyDiv.style.display = 'block';
-        resultsDiv.innerHTML = '';
+        resultsDiv.innerHTML = '<div class="empty-state"><p>输入关键词搜索用户</p></div>';
         return;
     }
-
-    emptyDiv.style.display = 'none';
     
     fetch(`/api/search-users?q=${encodeURIComponent(query)}`)
         .then(response => response.json())
@@ -303,14 +338,14 @@ function renderSearchResults(users) {
         userItem.dataset.userId = user.id;
         
         const avatarHtml = user.avatar 
-            ? `<div class="avatar"><img src="${user.avatar}" alt=""></div>`
-            : `<div class="avatar">${user.nickname ? user.nickname[0].toUpperCase() : '?'}</div>`;
+            ? `<div class="avatar"><img src="${escapeHtml(user.avatar)}" alt=""></div>`
+            : `<div class="avatar">${escapeHtml(user.nickname ? user.nickname[0].toUpperCase() : '?')}</div>`;
         
         userItem.innerHTML = `
             ${avatarHtml}
             <div class="info">
-                <div class="name">${user.nickname}</div>
-                <div class="username">@${user.username}</div>
+                <div class="name">${escapeHtml(user.nickname)}</div>
+                <div class="username">@${escapeHtml(user.username)}</div>
             </div>
             <button class="add-friend-btn" onclick="sendFriendRequest('${user.id}')">添加好友</button>
         `;
@@ -318,21 +353,21 @@ function renderSearchResults(users) {
     });
 }
 
-function sendFriendRequest(userId) {
-    socket.emit('send_friend_request', { receiver_id: userId });
+async function sendFriendRequest(userId) {
+    try {
+        await postJson('/api/friend-requests', { receiver_id: userId });
+        alert('好友请求已发送');
+    } catch (error) {
+        alert(error.message || '发送失败');
+    }
 }
 
 function renderFriendRequests(requests) {
     const requestsDiv = document.getElementById('friendRequests');
-    const emptyDiv = document.getElementById('requestsEmpty');
-
     if (requests.length === 0) {
-        emptyDiv.style.display = 'block';
         requestsDiv.innerHTML = '<div class="empty-state" id="requestsEmpty"><p>暂无好友请求</p></div>';
         return;
     }
-
-    emptyDiv.style.display = 'none';
     requestsDiv.innerHTML = '';
 
     requests.forEach(req => {
@@ -341,13 +376,13 @@ function renderFriendRequests(requests) {
         requestItem.dataset.requestId = req.id;
         
         const avatarHtml = req.sender_avatar 
-            ? `<div class="avatar"><img src="${req.sender_avatar}" alt=""></div>`
-            : `<div class="avatar">${req.sender_nickname ? req.sender_nickname[0].toUpperCase() : '?'}</div>`;
+            ? `<div class="avatar"><img src="${escapeHtml(req.sender_avatar)}" alt=""></div>`
+            : `<div class="avatar">${escapeHtml(req.sender_nickname ? req.sender_nickname[0].toUpperCase() : '?')}</div>`;
         
         requestItem.innerHTML = `
             ${avatarHtml}
             <div class="request-info">
-                <div class="name">${req.sender_nickname}</div>
+                <div class="name">${escapeHtml(req.sender_nickname)}</div>
                 <div class="time">${formatTime(req.created_at)}</div>
             </div>
             <div class="request-actions">
@@ -403,7 +438,7 @@ function showFriendMenu(user, element) {
     menu.id = 'friendMenu';
     menu.className = 'friend-menu';
     menu.innerHTML = `
-        <button class="menu-item delete-friend" onclick="removeFriendFromMenu('${user.id}', '${user.nickname}')">删除好友</button>
+        <button class="menu-item delete-friend">删除好友</button>
         <button class="menu-item cancel" onclick="closeFriendMenu()">取消</button>
     `;
     
@@ -411,6 +446,7 @@ function showFriendMenu(user, element) {
     menu.style.left = rect.left + 'px';
     menu.style.top = rect.bottom + 'px';
     
+    menu.querySelector('.delete-friend').addEventListener('click', () => removeFriendFromMenu(user.id, user.nickname));
     document.body.appendChild(menu);
     
     document.addEventListener('click', closeFriendMenuOnClick);
@@ -534,13 +570,13 @@ function renderUserList(users) {
         userItem.dataset.userId = user.id;
         
         const avatarHtml = user.avatar 
-            ? `<div class="avatar"><img src="${user.avatar}" alt=""></div>`
-            : `<div class="avatar">${user.nickname ? user.nickname[0].toUpperCase() : '?'}</div>`;
+            ? `<div class="avatar"><img src="${escapeHtml(user.avatar)}" alt=""></div>`
+            : `<div class="avatar">${escapeHtml(user.nickname ? user.nickname[0].toUpperCase() : '?')}</div>`;
         
         userItem.innerHTML = `
             ${avatarHtml}
             <div class="info">
-                <div class="name">${user.nickname}</div>
+                <div class="name">${escapeHtml(user.nickname)}</div>
                 <div class="last-message" id="lastMsg-${user.id}"></div>
             </div>
         `;
@@ -604,7 +640,7 @@ function selectUser(user) {
 
     const contactAvatar = document.getElementById('contactAvatar');
     if (user.avatar) {
-        contactAvatar.innerHTML = `<img src="${user.avatar}" alt="">`;
+        contactAvatar.innerHTML = `<img src="${escapeHtml(user.avatar)}" alt="">`;
     } else {
         contactAvatar.textContent = user.nickname ? user.nickname[0].toUpperCase() : '?';
     }
@@ -618,27 +654,32 @@ function selectUser(user) {
     sendBtn.disabled = false;
 
     const messagesDiv = document.getElementById('messages');
-    messagesDiv.innerHTML = '';
+    messagesDiv.replaceChildren();
+    displayedMessageIds = [];
 
     loadMessages(user.id);
 }
 
-function loadMessages(receiverId) {
-    fetch(`/api/messages/${receiverId}`)
-        .then(response => response.json())
-        .then(messages => {
-            const messagesDiv = document.getElementById('messages');
-            messagesDiv.innerHTML = '';
-
-            messages.forEach(message => {
-                displayMessage(message);
-            });
-            scrollToBottom();
-        });
+async function loadMessages(receiverId) {
+    const requestId = ++messageRequest;
+    try {
+        const response = await fetch(`/api/messages/${receiverId}`, { cache: 'no-store' });
+        if (!response.ok) return;
+        const messages = await response.json();
+        if (selectedUser?.id !== receiverId || requestId !== messageRequest || !Array.isArray(messages)) return;
+        const append = displayedMessageIds.every((id, index) => messages[index]?.id === id);
+        if (append && displayedMessageIds.length === messages.length) return;
+        const list = document.getElementById('messages');
+        if (!append) list.replaceChildren();
+        messages.slice(append ? displayedMessageIds.length : 0).forEach(displayMessage);
+        displayedMessageIds = messages.map(message => message.id);
+        scrollToBottom();
+    } catch (error) {
+        console.error('Could not refresh the conversation.');
+    }
 }
 
 function displayMessage(message) {
-    console.log('Displaying message:', message);
     const messagesDiv = document.getElementById('messages');
     const isSent = message.sender_id === getCurrentUserId();
 
@@ -651,9 +692,9 @@ function displayMessage(message) {
     let mediaContent = '';
     if (message.file_url) {
         if (message.file_type === 'image') {
-            mediaContent = `<a href="${message.file_url}" target="_blank"><img src="${message.file_url}" alt="图片" class="message-media message-image"></a>`;
+            mediaContent = `<a href="${escapeHtml(message.file_url)}" target="_blank"><img src="${escapeHtml(message.file_url)}" alt="图片" class="message-media message-image"></a>`;
         } else if (message.file_type === 'video') {
-            mediaContent = `<video src="${message.file_url}" controls class="message-media message-video"></video>`;
+            mediaContent = `<video src="${escapeHtml(message.file_url)}" controls class="message-media message-video"></video>`;
         }
     }
 
@@ -662,13 +703,13 @@ function displayMessage(message) {
     const senderAvatar = message.sender_avatar;
     const senderNickname = message.sender_nickname || '未知用户';
     const avatarHtml = senderAvatar 
-        ? `<div class="msg-avatar"><img src="${senderAvatar}" alt="${senderNickname}"></div>`
-        : `<div class="msg-avatar">${senderNickname[0].toUpperCase()}</div>`;
+        ? `<div class="msg-avatar"><img src="${escapeHtml(senderAvatar)}" alt="${escapeHtml(senderNickname)}"></div>`
+        : `<div class="msg-avatar">${escapeHtml(senderNickname[0].toUpperCase())}</div>`;
 
     messageDiv.innerHTML = `
         ${avatarHtml}
         <div class="content">
-            ${!isSent ? `<div class="sender-name">${senderNickname}</div>` : ''}
+            ${!isSent ? `<div class="sender-name">${escapeHtml(senderNickname)}</div>` : ''}
             ${mediaContent}
             ${textContent}
             <div class="time">${timeStr}</div>
@@ -679,87 +720,56 @@ function displayMessage(message) {
 }
 
 function escapeHtml(text) {
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
+    const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+    return String(text ?? '').replace(/[&<>"']/g, character => entities[character]);
 }
 
-function sendMessage() {
-    const messageInput = document.getElementById('messageInput');
-    const content = messageInput.value.trim();
-
-    if (!content || !selectedUser) return;
-
-    const currentNickname = document.getElementById('currentNickname').textContent;
-    socket.emit('send_message', {
-        receiver_id: selectedUser.id,
-        content: content,
-        file_type: null,
-        file_url: null,
-        sender_nickname: currentNickname,
-        sender_avatar: currentUserAvatar
-    });
-
-    messageInput.value = '';
-    
-    setTimeout(() => {
-        if (selectedUser) {
-            loadMessages(selectedUser.id);
-            scrollToBottom();
-        }
-    }, 100);
+async function sendMessage() {
+    const input = document.getElementById('messageInput');
+    const content = input.value.trim();
+    const receiverId = selectedUser?.id;
+    if (!content || !receiverId || sendingMessage) return;
+    sendingMessage = true;
+    try {
+        await postJson(`/api/messages/${receiverId}`, { content });
+        if (input.value.trim() === content && selectedUser?.id === receiverId) input.value = '';
+        await loadMessages(receiverId);
+    } catch (error) {
+        alert(error.message || '消息发送失败');
+    } finally {
+        sendingMessage = false;
+    }
 }
 
-function handleFileSelect(e) {
-    const file = e.target.files[0];
-    if (!file || !selectedUser) return;
-
+async function handleFileSelect(event) {
+    const file = event.target.files[0];
+    const receiverId = selectedUser?.id;
+    event.target.value = '';
+    if (!file || !receiverId) return;
+    if (uploadLimit && file.size > uploadLimit) {
+        alert('文件不能超过 4 MiB。');
+        return;
+    }
     const formData = new FormData();
     formData.append('file', file);
-
-    const uploadBtn = document.querySelector('.file-upload-btn');
-    uploadBtn.classList.add('uploading');
-    uploadBtn.innerHTML = '<span class="upload-spinner"></span>';
-
-    fetch('/api/upload', {
-        method: 'POST',
-        body: formData
-    })
-    .then(response => response.json())
-    .then(data => {
-        uploadBtn.classList.remove('uploading');
-        uploadBtn.innerHTML = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
-        </svg>`;
-
-        if (data.url) {
-            const currentNickname = document.getElementById('currentNickname').textContent;
-            socket.emit('send_message', {
-                receiver_id: selectedUser.id,
-                content: '',
-                file_type: data.type,
-                file_url: data.url,
-                sender_nickname: currentNickname,
-                sender_avatar: currentUserAvatar
-            });
-            
-            setTimeout(() => {
-                if (selectedUser) {
-                    loadMessages(selectedUser.id);
-                    scrollToBottom();
-                }
-            }, 100);
-        }
-    })
-    .catch(error => {
-        uploadBtn.classList.remove('uploading');
-        uploadBtn.innerHTML = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
-        </svg>`;
-        console.error('Upload error:', error);
-    });
-
-    e.target.value = '';
+    const button = document.querySelector('.file-upload-btn');
+    const originalIcon = button.innerHTML;
+    button.classList.add('uploading');
+    button.innerHTML = '<span class="upload-spinner"></span>';
+    event.target.disabled = true;
+    try {
+        const response = await fetch('/api/upload', { method: 'POST', body: formData });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || '上传失败');
+        await postJson(`/api/messages/${receiverId}`, { file_type: result.type, file_url: result.url });
+        await loadMessages(receiverId);
+    } catch (error) {
+        alert(error.message || '附件发送失败');
+    } finally {
+        event.target.disabled = false;
+        button.classList.remove('uploading');
+        button.innerHTML = originalIcon;
+    }
 }
 
 function scrollToBottom() {

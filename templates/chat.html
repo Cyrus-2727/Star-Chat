@@ -6,9 +6,11 @@
     <title>龙哥 Dragon Chat</title>
     <link rel="icon" type="image/jpeg" href="{{ url_for('static', filename='img/dragon-chat-logo.jpg') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    {% if not hosted %}
     <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.5.1/socket.io.min.js"></script>
+    {% endif %}
 </head>
-<body>
+<body data-transport="{{ 'poll' if hosted else 'socket' }}" data-upload-limit="{{ upload_limit }}">
     <div class="chat-container">
         <div class="sidebar">
             <div class="header">

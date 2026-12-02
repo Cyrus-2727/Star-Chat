@@ -1,0 +1,8 @@
+/.git
+/.venv
+/.env*
+/backend/chat.db*
+/backend/__pycache__/
+/uploads/
+/1.png
+/starchat.png

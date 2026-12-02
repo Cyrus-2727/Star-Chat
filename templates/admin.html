@@ -617,6 +617,11 @@
     </div>
 
     <script>
+        function escapeHtml(text) {
+            const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+            return String(text ?? '').replace(/[&<>"']/g, character => entities[character]);
+        }
+
         let currentSection = 'users';
 
         function showSection(section) {
@@ -652,13 +657,13 @@
                     data.forEach(user => {
                         const row = document.createElement('tr');
                         const avatarHtml = user.avatar 
-                            ? `<img src="${user.avatar}" alt="" style="width: 40px; height: 40px; border-radius: 50%; object-fit: cover;">`
-                            : `<div style="width: 40px; height: 40px; border-radius: 50%; background: linear-gradient(135deg, #667eea, #764ba2); color: white; display: flex; align-items: center; justify-content: center; font-weight: 600;">${user.nickname ? user.nickname[0].toUpperCase() : '?'}</div>`;
+                            ? `<img src="${escapeHtml(user.avatar)}" alt="" style="width: 40px; height: 40px; border-radius: 50%; object-fit: cover;">`
+                            : `<div style="width: 40px; height: 40px; border-radius: 50%; background: linear-gradient(135deg, #667eea, #764ba2); color: white; display: flex; align-items: center; justify-content: center; font-weight: 600;">${escapeHtml(user.nickname ? user.nickname[0].toUpperCase() : '?')}</div>`;
                         row.innerHTML = `
                             <td>${avatarHtml}</td>
                             <td>${user.id.substring(0, 8)}...</td>
-                            <td>${user.username}</td>
-                            <td>${user.nickname}</td>
+                            <td>${escapeHtml(user.username)}</td>
+                            <td>${escapeHtml(user.nickname)}</td>
                             <td><span class="status-badge status-${user.status}">${getStatusText(user.status)}</span></td>
                             <td>${formatDate(user.created_at)}</td>
                             <td>
@@ -755,7 +760,7 @@
                             <td>${msg.id.substring(0, 8)}...</td>
                             <td>${msg.sender_id.substring(0, 8)}...</td>
                             <td>${msg.receiver_id.substring(0, 8)}...</td>
-                            <td>${msg.content || (msg.file_type ? `[${msg.file_type}]` : '')}</td>
+                            <td>${escapeHtml(msg.content || (msg.file_type ? `[${msg.file_type}]` : ''))}</td>
                             <td><span class="status-badge ${msg.file_type ? 'status-active' : 'status-pending'}">${msg.file_type || '文字'}</span></td>
                             <td>${formatDate(msg.timestamp)}</td>
                             <td><button class="action-btn btn-delete" onclick="deleteMessage('${msg.id}')">删除</button></td>

@@ -2,7 +2,7 @@
 
 [简体中文](#简体中文) · [English](#english)
 
-<img src="static/img/dragon-chat-logo.jpg" alt="龙哥 Dragon Chat Logo" width="96" height="96">
+<img src="public/static/img/dragon-chat-logo.jpg" alt="龙哥 Dragon Chat Logo" width="96" height="96">
 
 ## 简体中文
 
@@ -34,7 +34,7 @@
 
    ```powershell
    py -3.11 -m venv .venv
-   .\.venv\Scripts\python.exe -m pip install flask flask-socketio eventlet
+   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
    Set-Location backend
    ..\.venv\Scripts\python.exe app.py
    ```
@@ -43,7 +43,7 @@
 
    ```sh
    python3.11 -m venv .venv
-   .venv/bin/python -m pip install flask flask-socketio eventlet
+   .venv/bin/python -m pip install -r requirements.txt
    cd backend
    ../.venv/bin/python app.py
    ```
@@ -96,7 +96,7 @@ Install Git and Python 3.11 (the tested version). You can run these commands in 
 
    ```powershell
    py -3.11 -m venv .venv
-   .\.venv\Scripts\python.exe -m pip install flask flask-socketio eventlet
+   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
    Set-Location backend
    ..\.venv\Scripts\python.exe app.py
    ```
@@ -105,7 +105,7 @@ Install Git and Python 3.11 (the tested version). You can run these commands in 
 
    ```sh
    python3.11 -m venv .venv
-   .venv/bin/python -m pip install flask flask-socketio eventlet
+   .venv/bin/python -m pip install -r requirements.txt
    cd backend
    ../.venv/bin/python app.py
    ```
@@ -127,6 +127,20 @@ To use the admin dashboard, run the matching command from `backend` and enter a 
 
 - Windows PowerShell · `..\.venv\Scripts\python.exe -m flask --app app set-admin-password`
 - macOS / Linux · `../.venv/bin/python -m flask --app app set-admin-password`
+
+## Vercel 部署 / Deploy on Vercel
+
+1. 在 Vercel 导入仓库，选择 **Flask**，根目录使用仓库根目录。\
+   Import the repository in Vercel, choose **Flask**, and use the repository root.
+2. 为项目连接一个新的 PostgreSQL 数据库，例如 Neon，并提供 `DATABASE_URL` 或 `POSTGRES_URL`。\
+   Connect a new PostgreSQL database such as Neon. Set `DATABASE_URL` or `POSTGRES_URL`.
+3. 在生产环境中设置至少 32 字符的随机 `DRAGON_CHAT_SECRET_KEY`。如需创建初始管理员，可先设置至少 12 字符的 `DRAGON_CHAT_ADMIN_PASSWORD`。管理员首次创建后可移除该变量。\
+   Set a random `DRAGON_CHAT_SECRET_KEY` of at least 32 characters for production. To create the initial admin, optionally set `DRAGON_CHAT_ADMIN_PASSWORD` with at least 12 characters and remove it after the account is created.
+4. 部署后打开登录页和注册页。数据库在首次请求时初始化。\
+   Open the login and registration pages after deploying. The database initializes on the first request.
+
+线上消息约每 4 秒自动刷新，附件与头像单文件上限为 4 MiB。线上数据库和本地 SQLite 数据库相互独立。\
+Hosted conversations refresh about every four seconds. Each attachment or avatar may be up to 4 MiB. Hosted PostgreSQL and local SQLite data are stored separately.
 
 ## 许可证 / License
 

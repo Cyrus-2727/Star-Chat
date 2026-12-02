@@ -1,79 +1,118 @@
 import hashlib
 import hmac
+import io
 import os
 import secrets
-import sqlite3
 import uuid
 from contextlib import closing
 from datetime import datetime
+from pathlib import Path
+from threading import Lock
 
 import click
-from flask import Flask, render_template, request, redirect, url_for, session, jsonify, send_from_directory
+from flask import Flask, abort, render_template, request, redirect, url_for, session, jsonify, send_file, send_from_directory
 from flask_socketio import SocketIO, emit, join_room, leave_room
 from werkzeug.security import check_password_hash, generate_password_hash
-from werkzeug.utils import secure_filename
 
-app = Flask(__name__, template_folder='../templates', static_folder='../static')
-app.config['SECRET_KEY'] = os.environ.get('DRAGON_CHAT_SECRET_KEY') or secrets.token_urlsafe(32)
-app.config['UPLOAD_FOLDER'] = '../uploads'
-app.config['MAX_CONTENT_LENGTH'] = 50 * 1024 * 1024
+if __package__:
+    from .database import DATABASE_URL, connect_db
+else:
+    from database import DATABASE_URL, connect_db
 
-ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'gif', 'mp4', 'webm', 'mov'}
+HOSTED = os.environ.get('VERCEL') == '1'
+SECRET_KEY = os.environ.get('DRAGON_CHAT_SECRET_KEY')
+if HOSTED and (not DATABASE_URL or len(SECRET_KEY or '') < 32):
+    raise RuntimeError('Vercel requires DATABASE_URL (or POSTGRES_URL) and a random DRAGON_CHAT_SECRET_KEY of at least 32 characters.')
 
-socketio = SocketIO(app, cors_allowed_origins="*")
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+HOSTED_FILE_LIMIT = 4 * 1024 * 1024
+app = Flask(__name__, template_folder='../templates', static_folder='../public/static')
+app.config.update(
+    SECRET_KEY=SECRET_KEY or secrets.token_urlsafe(32),
+    UPLOAD_FOLDER=PROJECT_ROOT / 'uploads',
+    MAX_CONTENT_LENGTH=HOSTED_FILE_LIMIT + 32 * 1024 if HOSTED else 50 * 1024 * 1024,
+    SESSION_COOKIE_SECURE=HOSTED,
+    SESSION_COOKIE_SAMESITE='Lax',
+)
 
-os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
+IMAGE_TYPES = {'png': 'image/png', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'gif': 'image/gif', 'webp': 'image/webp'}
+VIDEO_TYPES = {'mp4': 'video/mp4', 'webm': 'video/webm', 'mov': 'video/quicktime'}
 
-def allowed_file(filename):
-    return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
+socketio = SocketIO()
+if not HOSTED:
+    socketio.init_app(app)
+    app.config['UPLOAD_FOLDER'].mkdir(exist_ok=True)
+
+schema_lock = Lock()
+schema_ready = False
+
 
 def init_db():
-    conn = sqlite3.connect('chat.db')
-    c = conn.cursor()
-    c.execute('''CREATE TABLE IF NOT EXISTS users
-                 (id TEXT PRIMARY KEY, username TEXT UNIQUE, password TEXT, nickname TEXT, status TEXT DEFAULT 'pending', created_at TEXT, chat_enabled INTEGER DEFAULT 1, upload_enabled INTEGER DEFAULT 1)''')
-    c.execute('''CREATE TABLE IF NOT EXISTS messages
-                 (id TEXT PRIMARY KEY, sender_id TEXT, receiver_id TEXT, content TEXT, timestamp TEXT, file_type TEXT, file_url TEXT)''')
-    c.execute('''CREATE TABLE IF NOT EXISTS admins
-                 (id TEXT PRIMARY KEY, username TEXT UNIQUE, password TEXT, created_at TEXT)''')
-    
-    c.execute('''CREATE TABLE IF NOT EXISTS friend_requests
-                 (id TEXT PRIMARY KEY, sender_id TEXT, receiver_id TEXT, status TEXT DEFAULT 'pending', created_at TEXT)''')
-    c.execute('''CREATE TABLE IF NOT EXISTS friendships
-                 (id TEXT PRIMARY KEY, user1_id TEXT, user2_id TEXT, created_at TEXT)''')
-    
-    try:
-        c.execute("ALTER TABLE messages ADD COLUMN file_type TEXT")
-    except:
-        pass
-    try:
-        c.execute("ALTER TABLE messages ADD COLUMN file_url TEXT")
-    except:
-        pass
-    
-    try:
-        c.execute("ALTER TABLE users ADD COLUMN status TEXT DEFAULT 'pending'")
-    except:
-        pass
-    try:
-        c.execute("ALTER TABLE users ADD COLUMN created_at TEXT")
-    except:
-        pass
-    try:
-        c.execute("ALTER TABLE users ADD COLUMN chat_enabled INTEGER DEFAULT 1")
-    except:
-        pass
-    try:
-        c.execute("ALTER TABLE users ADD COLUMN upload_enabled INTEGER DEFAULT 1")
-    except:
-        pass
-    try:
-        c.execute("ALTER TABLE users ADD COLUMN avatar TEXT")
-    except:
-        pass
-    
-    conn.commit()
-    conn.close()
+    with closing(connect_db()) as conn, conn:
+        if DATABASE_URL:
+            conn.execute('SELECT pg_advisory_xact_lock(63204)')
+        conn.execute("""CREATE TABLE IF NOT EXISTS users
+                        (id TEXT PRIMARY KEY, username TEXT UNIQUE, password TEXT, nickname TEXT,
+                         status TEXT DEFAULT 'pending', created_at TEXT, chat_enabled INTEGER DEFAULT 1,
+                         upload_enabled INTEGER DEFAULT 1, avatar TEXT)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS messages
+                        (id TEXT PRIMARY KEY, sender_id TEXT, receiver_id TEXT, content TEXT,
+                         timestamp TEXT, file_type TEXT, file_url TEXT)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS admins
+                        (id TEXT PRIMARY KEY, username TEXT UNIQUE, password TEXT, created_at TEXT)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS friend_requests
+                        (id TEXT PRIMARY KEY, sender_id TEXT, receiver_id TEXT, status TEXT DEFAULT 'pending', created_at TEXT)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS friendships
+                        (id TEXT PRIMARY KEY, user1_id TEXT, user2_id TEXT, created_at TEXT)""")
+        conn.execute('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)')
+        if not DATABASE_URL:
+            migrate_local_columns(conn)
+        conn.execute("""CREATE TABLE IF NOT EXISTS media
+                        (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, category TEXT NOT NULL,
+                         content_type TEXT NOT NULL, data BYTEA NOT NULL)""")
+        conn.execute('CREATE INDEX IF NOT EXISTS messages_conversation_idx ON messages(sender_id, receiver_id, timestamp)')
+        conn.execute('CREATE INDEX IF NOT EXISTS messages_media_idx ON messages(file_url)')
+        admin_password = os.environ.get('DRAGON_CHAT_ADMIN_PASSWORD')
+        if admin_password and len(admin_password) >= 12 and not conn.execute(
+            'SELECT id FROM admins WHERE username = ?', ('admin',),
+        ).fetchone():
+            conn.execute("""INSERT INTO admins (id, username, password, created_at) VALUES (?, ?, ?, ?)
+                            ON CONFLICT(username) DO NOTHING""",
+                         (str(uuid.uuid4()), 'admin', generate_password_hash(admin_password), datetime.now().isoformat()))
+
+
+def migrate_local_columns(conn):
+    columns = {
+        'users': {
+            'status': "TEXT DEFAULT 'pending'",
+            'created_at': 'TEXT',
+            'chat_enabled': 'INTEGER DEFAULT 1',
+            'upload_enabled': 'INTEGER DEFAULT 1',
+            'avatar': 'TEXT',
+        },
+        'messages': {'file_type': 'TEXT', 'file_url': 'TEXT'},
+    }
+    for table, definitions in columns.items():
+        existing = {row[1] for row in conn.execute(f'PRAGMA table_info({table})')}
+        for name, definition in definitions.items():
+            if name not in existing:
+                conn.execute(f'ALTER TABLE {table} ADD COLUMN {name} {definition}')
+
+
+@app.before_request
+def prepare_database():
+    global schema_ready
+    if HOSTED and not schema_ready:
+        with schema_lock:
+            if not schema_ready:
+                init_db()
+                schema_ready = True
+
+
+@app.errorhandler(413)
+def upload_too_large(_error):
+    limit = '4 MiB' if HOSTED else '50 MiB'
+    return jsonify({'error': f'上传文件不能超过 {limit}。'}), 413
 
 
 @app.cli.command('set-admin-password')
@@ -84,7 +123,7 @@ def set_admin_password(password):
         raise click.BadParameter('管理员密码至少需要 12 个字符。', param_hint='password')
 
     init_db()
-    with closing(sqlite3.connect('chat.db')) as conn, conn:
+    with closing(connect_db()) as conn, conn:
         conn.execute(
             '''INSERT INTO admins (id, username, password, created_at)
                VALUES (?, ?, ?, ?)
@@ -112,7 +151,7 @@ def verify_login(account, password, *, is_admin=False):
 
     if uses_legacy_password_hash(account['password']):
         table = 'admins' if is_admin else 'users'
-        with closing(sqlite3.connect('chat.db')) as conn, conn:
+        with closing(connect_db()) as conn, conn:
             updated = conn.execute(
                 f'UPDATE {table} SET password = ? WHERE id = ? AND password = ?',
                 (generate_password_hash(password), account['id'], account['password']),
@@ -121,7 +160,7 @@ def verify_login(account, password, *, is_admin=False):
     return True
 
 def get_user(username):
-    conn = sqlite3.connect('chat.db')
+    conn = connect_db()
     c = conn.cursor()
     c.execute('SELECT * FROM users WHERE username = ?', (username,))
     user = c.fetchone()
@@ -141,7 +180,7 @@ def get_user(username):
     return None
 
 def get_user_by_id(user_id):
-    conn = sqlite3.connect('chat.db')
+    conn = connect_db()
     c = conn.cursor()
     c.execute('SELECT * FROM users WHERE id = ?', (user_id,))
     user = c.fetchone()
@@ -160,7 +199,7 @@ def get_user_by_id(user_id):
     return None
 
 def save_message(sender_id, receiver_id, content, file_type=None, file_url=None):
-    conn = sqlite3.connect('chat.db')
+    conn = connect_db()
     c = conn.cursor()
     msg_id = str(uuid.uuid4())
     timestamp = datetime.now().isoformat()
@@ -171,33 +210,20 @@ def save_message(sender_id, receiver_id, content, file_type=None, file_url=None)
     return msg_id, timestamp
 
 def get_messages(user1_id, user2_id):
-    conn = sqlite3.connect('chat.db')
-    c = conn.cursor()
-    c.execute('''SELECT * FROM messages WHERE
-                 (sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?)
-                 ORDER BY timestamp ASC''', (user1_id, user2_id, user2_id, user1_id))
-    messages = []
-    for row in c.fetchall():
-        sender = get_user_by_id(row[1])
-        receiver = get_user_by_id(row[2])
-        messages.append({
-            'id': row[0],
-            'sender_id': row[1],
-            'receiver_id': row[2],
-            'content': row[3],
-            'timestamp': row[4],
-            'file_type': row[5] if len(row) > 5 else None,
-            'file_url': row[6] if len(row) > 6 else None,
-            'sender_avatar': sender.get('avatar') if sender else None,
-            'sender_nickname': sender.get('nickname') if sender else None,
-            'receiver_avatar': receiver.get('avatar') if receiver else None,
-            'receiver_nickname': receiver.get('nickname') if receiver else None
-        })
-    conn.close()
-    return messages
+    with closing(connect_db()) as conn:
+        rows = conn.execute("""SELECT m.id, m.sender_id, m.receiver_id, m.content, m.timestamp, m.file_type, m.file_url,
+                                      sender.avatar, sender.nickname, receiver.avatar, receiver.nickname
+                               FROM messages m
+                               LEFT JOIN users sender ON sender.id = m.sender_id
+                               LEFT JOIN users receiver ON receiver.id = m.receiver_id
+                               WHERE (m.sender_id = ? AND m.receiver_id = ?) OR (m.sender_id = ? AND m.receiver_id = ?)
+                               ORDER BY m.timestamp, m.id""", (user1_id, user2_id, user2_id, user1_id)).fetchall()
+    keys = ('id', 'sender_id', 'receiver_id', 'content', 'timestamp', 'file_type', 'file_url',
+            'sender_avatar', 'sender_nickname', 'receiver_avatar', 'receiver_nickname')
+    return [dict(zip(keys, row)) for row in rows]
 
 def get_all_users():
-    conn = sqlite3.connect('chat.db')
+    conn = connect_db()
     c = conn.cursor()
     c.execute('SELECT id, username, nickname, avatar FROM users')
     users = []
@@ -212,7 +238,7 @@ def get_all_users():
     return users
 
 def get_friends(user_id):
-    conn = sqlite3.connect('chat.db')
+    conn = connect_db()
     c = conn.cursor()
     c.execute('''SELECT u.id, u.username, u.nickname, u.avatar FROM friendships f
                  JOIN users u ON (f.user1_id = u.id OR f.user2_id = u.id)
@@ -230,7 +256,7 @@ def get_friends(user_id):
     return friends
 
 def get_friend_requests(user_id):
-    conn = sqlite3.connect('chat.db')
+    conn = connect_db()
     c = conn.cursor()
     c.execute('''SELECT fr.id, fr.sender_id, u.username, u.nickname, u.avatar, fr.created_at 
                  FROM friend_requests fr
@@ -251,7 +277,7 @@ def get_friend_requests(user_id):
     return requests
 
 def is_friend(user1_id, user2_id):
-    conn = sqlite3.connect('chat.db')
+    conn = connect_db()
     c = conn.cursor()
     c.execute('''SELECT * FROM friendships 
                  WHERE (user1_id = ? AND user2_id = ?) OR (user1_id = ? AND user2_id = ?)''',
@@ -261,7 +287,7 @@ def is_friend(user1_id, user2_id):
     return result is not None
 
 def has_pending_request(sender_id, receiver_id):
-    conn = sqlite3.connect('chat.db')
+    conn = connect_db()
     c = conn.cursor()
     c.execute('''SELECT * FROM friend_requests 
                  WHERE sender_id = ? AND receiver_id = ? AND status = 'pending' ''',
@@ -277,7 +303,7 @@ def index():
     user = get_user_by_id(session['user_id'])
     if not user:
         return redirect(url_for('login'))
-    return render_template('chat.html', user=user)
+    return render_template('chat.html', user=user, hosted=HOSTED, upload_limit=HOSTED_FILE_LIMIT if HOSTED else 0)
 
 @app.route('/login', methods=['GET', 'POST'])
 def login():
@@ -294,24 +320,20 @@ def login():
 @app.route('/register', methods=['GET', 'POST'])
 def register():
     if request.method == 'POST':
-        username = request.form['username']
-        password = request.form['password']
-        nickname = request.form['nickname']
-
-        if get_user(username):
-            return render_template('register.html', error='用户名已存在')
-
+        username = request.form.get('username', '').strip()
+        password = request.form.get('password', '')
+        nickname = request.form.get('nickname', '').strip()
+        if not (1 <= len(username) <= 80 and 1 <= len(nickname) <= 80 and 6 <= len(password) <= 256):
+            return render_template('register.html', error='请填写有效的用户名、昵称和至少 6 个字符的密码'), 400
         user_id = str(uuid.uuid4())
-        hashed_pwd = generate_password_hash(password)
-        created_at = datetime.now().isoformat()
-
-        conn = sqlite3.connect('chat.db')
-        c = conn.cursor()
-        c.execute('INSERT INTO users (id, username, password, nickname, status, created_at, chat_enabled, upload_enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                  (user_id, username, hashed_pwd, nickname, 'pending', created_at, 1, 1))
-        conn.commit()
-        conn.close()
-
+        with closing(connect_db()) as conn, conn:
+            created = conn.execute(
+                """INSERT INTO users (id, username, password, nickname, created_at)
+                   VALUES (?, ?, ?, ?, ?) ON CONFLICT(username) DO NOTHING""",
+                (user_id, username, generate_password_hash(password), nickname, datetime.now().isoformat()),
+            )
+            if created.rowcount != 1:
+                return render_template('register.html', error='用户名已存在'), 409
         session['user_id'] = user_id
         return redirect(url_for('index'))
     return render_template('register.html')
@@ -321,67 +343,59 @@ def logout():
     session.pop('user_id', None)
     return redirect(url_for('login'))
 
+def store_media(file, allowed_types, *, avatar=False):
+    extension = Path(file.filename).suffix.lower().lstrip('.')
+    mime_type = allowed_types.get(extension)
+    if not mime_type:
+        abort(400, description='不支持此文件格式')
+    category = 'avatar' if avatar else mime_type.split('/')[0]
+    name = f"{uuid.uuid4().hex}.{extension}"
+    if HOSTED:
+        data = file.stream.read(HOSTED_FILE_LIMIT + 1)
+        if len(data) > HOSTED_FILE_LIMIT:
+            abort(413)
+        if not data:
+            abort(400, description='文件为空')
+        with closing(connect_db()) as conn, conn:
+            conn.execute('INSERT INTO media (id, owner_id, category, content_type, data) VALUES (?, ?, ?, ?, ?)',
+                         (name, session['user_id'], category, mime_type, data))
+    else:
+        file.save(app.config['UPLOAD_FOLDER'] / name)
+    return name, category
+
+
 @app.route('/api/upload', methods=['POST'])
 def upload_file():
-    if 'user_id' not in session:
-        return jsonify({'error': 'Unauthorized'}), 401
+    user_id = session.get('user_id')
+    if not user_id:
+        return jsonify({'error': '请先登录'}), 401
+    user = get_user_by_id(user_id)
+    if not user or not user['upload_enabled']:
+        return jsonify({'error': '当前账号无法上传文件'}), 403
+    file = request.files.get('file')
+    if not file or not file.filename:
+        return jsonify({'error': '请选择文件'}), 400
+    if Path(file.filename).suffix.lower().lstrip('.') not in IMAGE_TYPES.keys() | VIDEO_TYPES.keys():
+        return jsonify({'error': '不支持此文件格式'}), 400
+    name, category = store_media(file, IMAGE_TYPES | VIDEO_TYPES)
+    return jsonify({'url': url_for('uploaded_file', filename=name), 'type': category, 'filename': name})
 
-    if 'file' not in request.files:
-        return jsonify({'error': 'No file part'}), 400
-
-    file = request.files['file']
-    if file.filename == '':
-        return jsonify({'error': 'No selected file'}), 400
-
-    if file and allowed_file(file.filename):
-        filename = secure_filename(file.filename)
-        unique_filename = f"{uuid.uuid4().hex}_{filename}"
-        file_path = os.path.join(app.config['UPLOAD_FOLDER'], unique_filename)
-        file.save(file_path)
-
-        file_url = f"/uploads/{unique_filename}"
-
-        file_type = 'image' if filename.lower().endswith(('png', 'jpg', 'jpeg', 'gif', 'webp')) else 'video'
-
-        return jsonify({
-            'url': file_url,
-            'type': file_type,
-            'filename': unique_filename
-        })
-    
-    return jsonify({'error': 'File type not allowed'}), 400
 
 @app.route('/api/avatar', methods=['POST'])
 def upload_avatar():
-    if 'user_id' not in session:
-        return jsonify({'error': 'Unauthorized'}), 401
-    
-    if 'avatar' not in request.files:
-        return jsonify({'error': 'No file part'}), 400
-    
-    file = request.files['avatar']
-    if file.filename == '':
-        return jsonify({'error': 'No selected file'}), 400
-    
-    allowed_extensions = {'png', 'jpg', 'jpeg', 'gif', 'webp'}
-    ext = file.filename.rsplit('.', 1)[1].lower() if '.' in file.filename else ''
-    
-    if ext not in allowed_extensions:
-        return jsonify({'error': 'File type not allowed'}), 400
-    
-    filename = secure_filename(file.filename)
-    unique_filename = f"avatar_{uuid.uuid4().hex}_{filename}"
-    file_path = os.path.join(app.config['UPLOAD_FOLDER'], unique_filename)
-    file.save(file_path)
-    
-    avatar_url = f"/uploads/{unique_filename}"
-    
-    conn = sqlite3.connect('chat.db')
-    c = conn.cursor()
-    c.execute('UPDATE users SET avatar = ? WHERE id = ?', (avatar_url, session['user_id']))
-    conn.commit()
-    conn.close()
-    
+    user_id = session.get('user_id')
+    if not user_id:
+        return jsonify({'error': '请先登录'}), 401
+    user = get_user_by_id(user_id)
+    if not user or not user['upload_enabled']:
+        return jsonify({'error': '当前账号无法上传头像'}), 403
+    file = request.files.get('avatar')
+    if not file or not file.filename or Path(file.filename).suffix.lower().lstrip('.') not in IMAGE_TYPES:
+        return jsonify({'error': '请选择支持的图片格式'}), 400
+    name, _ = store_media(file, IMAGE_TYPES, avatar=True)
+    avatar_url = url_for('uploaded_file', filename=name)
+    with closing(connect_db()) as conn, conn:
+        conn.execute('UPDATE users SET avatar = ? WHERE id = ?', (avatar_url, user_id))
     return jsonify({'url': avatar_url})
 
 @app.route('/api/avatar', methods=['GET'])
@@ -404,7 +418,22 @@ def get_user_avatar(user_id):
 
 @app.route('/uploads/<filename>')
 def uploaded_file(filename):
-    return send_from_directory(app.config['UPLOAD_FOLDER'], filename)
+    if not HOSTED:
+        return send_from_directory(app.config['UPLOAD_FOLDER'], filename)
+    user_id = session.get('user_id')
+    if not user_id and not session.get('admin_id'):
+        abort(404)
+    with closing(connect_db()) as conn:
+        media = conn.execute("""SELECT content_type, data FROM media
+                               WHERE id = ? AND (category = 'avatar' OR owner_id = ? OR ? = 1 OR EXISTS (
+                                   SELECT 1 FROM messages WHERE file_url = ? AND receiver_id = ?
+                               ))""", (filename, user_id, int(bool(session.get('admin_id'))), request.path, user_id)).fetchone()
+    if not media:
+        abort(404)
+    response = send_file(io.BytesIO(bytes(media[1])), mimetype=media[0], download_name=filename, conditional=True)
+    response.headers['Cache-Control'] = 'private, no-store'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    return response
 
 @app.route('/api/users')
 def api_users():
@@ -426,7 +455,7 @@ def update_nickname():
     if not new_nickname or len(new_nickname.strip()) == 0:
         return jsonify({'error': '昵称不能为空'}), 400
     
-    conn = sqlite3.connect('chat.db')
+    conn = connect_db()
     c = conn.cursor()
     c.execute('UPDATE users SET nickname = ? WHERE id = ?', (new_nickname.strip(), session['user_id']))
     conn.commit()
@@ -446,72 +475,98 @@ def handle_leave():
     if 'user_id' in session:
         leave_room(session['user_id'])
 
+def create_message(data):
+    sender_id = session.get('user_id')
+    if not sender_id:
+        return {'error': '请先登录'}, 401
+    sender = get_user_by_id(sender_id)
+    if not sender or not sender['chat_enabled']:
+        return {'error': '当前账号无法发送消息'}, 403
+    receiver_id = data.get('receiver_id')
+    if not isinstance(receiver_id, str) or not is_friend(sender_id, receiver_id):
+        return {'error': '只能向好友发送消息'}, 403
+    content = data.get('content') or ''
+    if not isinstance(content, str) or len(content) > 4000:
+        return {'error': '消息不能超过 4000 个字符'}, 400
+    file_url = data.get('file_url')
+    file_type = data.get('file_type')
+    if file_url:
+        if not isinstance(file_url, str) or not file_url.startswith('/uploads/') or file_type not in ('image', 'video'):
+            return {'error': '附件无效'}, 400
+        if HOSTED:
+            with closing(connect_db()) as conn:
+                valid = conn.execute('SELECT 1 FROM media WHERE id = ? AND owner_id = ? AND category = ?',
+                                     (file_url.removeprefix('/uploads/'), sender_id, file_type)).fetchone()
+            if not valid:
+                return {'error': '附件无效'}, 400
+    elif not content.strip():
+        return {'error': '请输入消息内容'}, 400
+    else:
+        file_type = None
+    msg_id, timestamp = save_message(sender_id, receiver_id, content, file_type, file_url)
+    return {
+        'id': msg_id, 'sender_id': sender_id, 'receiver_id': receiver_id, 'content': content,
+        'file_type': file_type, 'file_url': file_url, 'timestamp': timestamp,
+        'sender_nickname': sender['nickname'], 'sender_avatar': sender['avatar'],
+    }, 201
+
+
+@app.post('/api/messages/<receiver_id>')
+def api_send_message(receiver_id):
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'error': '消息格式无效'}), 400
+    message, status = create_message({**data, 'receiver_id': receiver_id})
+    if not HOSTED and status == 201:
+        socketio.emit('receive_message', message, to=receiver_id)
+    return jsonify(message), status
+
+
 @socketio.on('send_message')
 def handle_send_message(data):
-    if 'user_id' not in session:
-        print('ERROR: user_id not in session')
-        return
+    message, status = create_message(data)
+    if status == 201:
+        emit('receive_message', message, room=message['receiver_id'])
+        emit('receive_message', message, room=message['sender_id'])
+    return message
 
-    sender_id = session['user_id']
-    receiver_id = data['receiver_id']
-    content = data.get('content', '')
-    file_type = data.get('file_type')
-    file_url = data.get('file_url')
 
-    msg_id, timestamp = save_message(sender_id, receiver_id, content, file_type, file_url)
-    
+def create_friend_request(receiver_id):
+    sender_id = session.get('user_id')
+    if not sender_id:
+        return {'success': False, 'error': '请先登录'}, 401
     sender = get_user_by_id(sender_id)
-    sender_nickname = sender.get('nickname') if sender else None
-    sender_avatar = sender.get('avatar') if sender else None
+    if not sender or not isinstance(receiver_id, str) or receiver_id == sender_id or not get_user_by_id(receiver_id):
+        return {'success': False, 'error': '用户不存在'}, 404
+    if is_friend(sender_id, receiver_id):
+        return {'success': False, 'error': '已经是好友'}, 409
+    if has_pending_request(sender_id, receiver_id) or has_pending_request(receiver_id, sender_id):
+        return {'success': False, 'error': '已有待处理的好友请求'}, 409
+    request_id = str(uuid.uuid4())
+    with closing(connect_db()) as conn, conn:
+        conn.execute('INSERT INTO friend_requests (id, sender_id, receiver_id, status, created_at) VALUES (?, ?, ?, ?, ?)',
+                     (request_id, sender_id, receiver_id, 'pending', datetime.now().isoformat()))
+    return {'success': True, 'request_id': request_id, 'sender_id': sender_id,
+            'sender_nickname': sender['nickname'], 'sender_avatar': sender['avatar']}, 201
 
-    message_data = {
-        'id': msg_id,
-        'sender_id': sender_id,
-        'receiver_id': receiver_id,
-        'content': content,
-        'file_type': file_type,
-        'file_url': file_url,
-        'timestamp': timestamp,
-        'sender_nickname': sender_nickname,
-        'sender_avatar': sender_avatar
-    }
 
-    emit('receive_message', message_data, room=receiver_id)
-    emit('receive_message', message_data, room=sender_id)
-    print(f'Message emitted to rooms: {receiver_id} and {sender_id}')
+@app.post('/api/friend-requests')
+def api_send_friend_request():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'error': '请求格式无效'}), 400
+    result, status = create_friend_request(data.get('receiver_id'))
+    if not HOSTED and status == 201:
+        socketio.emit('friend_request_notification', result, to=data['receiver_id'])
+    return jsonify(result), status
+
 
 @socketio.on('send_friend_request')
 def handle_friend_request(data):
-    if 'user_id' not in session:
-        return
-    
-    sender_id = session['user_id']
-    receiver_id = data.get('receiver_id')
-    
-    if is_friend(sender_id, receiver_id):
-        emit('friend_request_response', {'success': False, 'error': '已经是好友'})
-        return
-    
-    if has_pending_request(sender_id, receiver_id):
-        emit('friend_request_response', {'success': False, 'error': '请求已发送'})
-        return
-    
-    request_id = str(uuid.uuid4())
-    conn = sqlite3.connect('chat.db')
-    c = conn.cursor()
-    c.execute('INSERT INTO friend_requests (id, sender_id, receiver_id, status, created_at) VALUES (?, ?, ?, ?, ?)',
-              (request_id, sender_id, receiver_id, 'pending', datetime.now().isoformat()))
-    conn.commit()
-    conn.close()
-    
-    sender = get_user_by_id(sender_id)
-    emit('friend_request_response', {'success': True, 'sender_nickname': sender.get('nickname')})
-    emit('friend_request_notification', {
-        'request_id': request_id,
-        'sender_id': sender_id,
-        'sender_nickname': sender.get('nickname'),
-        'sender_avatar': sender.get('avatar')
-    }, room=receiver_id)
+    result, status = create_friend_request(data.get('receiver_id'))
+    emit('friend_request_response', result)
+    if status == 201:
+        emit('friend_request_notification', result, room=data['receiver_id'])
 
 @app.route('/api/friends')
 def api_get_friends():
@@ -539,31 +594,23 @@ def api_accept_friend_request(request_id):
     if 'user_id' not in session:
         return jsonify({'error': 'Unauthorized'}), 401
     
-    conn = sqlite3.connect('chat.db')
-    c = conn.cursor()
-    c.execute('SELECT * FROM friend_requests WHERE id = ? AND receiver_id = ? AND status = ?',
-              (request_id, session['user_id'], 'pending'))
-    request_data = c.fetchone()
-    
-    if not request_data:
-        conn.close()
-        return jsonify({'success': False, 'error': '请求不存在或已处理'})
-    
-    sender_id = request_data[1]
-    friendship_id = str(uuid.uuid4())
-    
-    c.execute('INSERT INTO friendships (id, user1_id, user2_id, created_at) VALUES (?, ?, ?, ?)',
-              (friendship_id, session['user_id'], sender_id, datetime.now().isoformat()))
-    c.execute('UPDATE friend_requests SET status = ? WHERE id = ?', ('accepted', request_id))
-    conn.commit()
-    conn.close()
-    
-    receiver = get_user_by_id(session['user_id'])
-    emit('friend_request_accepted', {
-        'friend_id': session['user_id'],
-        'friend_nickname': receiver.get('nickname'),
-        'friend_avatar': receiver.get('avatar')
-    }, room=sender_id)
+    with closing(connect_db()) as conn, conn:
+        row = conn.execute("""UPDATE friend_requests SET status = 'accepted'
+                              WHERE id = ? AND receiver_id = ? AND status = 'pending'
+                              RETURNING sender_id""", (request_id, session['user_id'])).fetchone()
+        if not row:
+            return jsonify({'success': False, 'error': '请求不存在或已处理'}), 409
+        sender_id = row[0]
+        conn.execute('INSERT INTO friendships (id, user1_id, user2_id, created_at) VALUES (?, ?, ?, ?)',
+                     (str(uuid.uuid4()), session['user_id'], sender_id, datetime.now().isoformat()))
+
+    if not HOSTED:
+        receiver = get_user_by_id(session['user_id'])
+        socketio.emit('friend_request_accepted', {
+            'friend_id': session['user_id'],
+            'friend_nickname': receiver.get('nickname'),
+            'friend_avatar': receiver.get('avatar')
+        }, to=sender_id)
     
     return jsonify({'success': True})
 
@@ -572,7 +619,7 @@ def api_reject_friend_request(request_id):
     if 'user_id' not in session:
         return jsonify({'error': 'Unauthorized'}), 401
     
-    conn = sqlite3.connect('chat.db')
+    conn = connect_db()
     c = conn.cursor()
     c.execute('SELECT * FROM friend_requests WHERE id = ? AND receiver_id = ? AND status = ?',
               (request_id, session['user_id'], 'pending'))
@@ -593,7 +640,7 @@ def api_remove_friend(friend_id):
     if 'user_id' not in session:
         return jsonify({'error': 'Unauthorized'}), 401
     
-    conn = sqlite3.connect('chat.db')
+    conn = connect_db()
     c = conn.cursor()
     c.execute('DELETE FROM friendships WHERE (user1_id = ? AND user2_id = ?) OR (user1_id = ? AND user2_id = ?)',
               (session['user_id'], friend_id, friend_id, session['user_id']))
@@ -611,7 +658,7 @@ def api_search_users():
     if not query:
         return jsonify([])
     
-    conn = sqlite3.connect('chat.db')
+    conn = connect_db()
     c = conn.cursor()
     c.execute('SELECT id, username, nickname, avatar FROM users WHERE username LIKE ? OR nickname LIKE ?',
               (f'%{query}%', f'%{query}%'))
@@ -640,7 +687,7 @@ def api_messages(receiver_id):
 
 # 管理后台路由
 def get_admin(username):
-    conn = sqlite3.connect('chat.db')
+    conn = connect_db()
     c = conn.cursor()
     c.execute('SELECT * FROM admins WHERE username = ?', (username,))
     admin = c.fetchone()
@@ -684,13 +731,13 @@ def admin_dashboard():
 def admin_get_users():
     if 'admin_id' not in session:
         return jsonify({'error': 'Unauthorized'}), 401
-    with closing(sqlite3.connect('chat.db')) as conn:
-        conn.row_factory = sqlite3.Row
+    with closing(connect_db()) as conn:
         rows = conn.execute(
             '''SELECT id, username, nickname, status, created_at, chat_enabled, upload_enabled, avatar
                FROM users ORDER BY created_at DESC'''
         ).fetchall()
-    return jsonify([dict(row) for row in rows])
+    keys = ('id', 'username', 'nickname', 'status', 'created_at', 'chat_enabled', 'upload_enabled', 'avatar')
+    return jsonify([dict(zip(keys, row)) for row in rows])
 
 @app.route('/api/admin/users/<user_id>')
 def admin_get_user(user_id):
@@ -706,7 +753,7 @@ def admin_update_user(user_id):
     if 'admin_id' not in session:
         return jsonify({'error': 'Unauthorized'}), 401
     data = request.get_json()
-    conn = sqlite3.connect('chat.db')
+    conn = connect_db()
     c = conn.cursor()
     
     updates = []
@@ -738,7 +785,7 @@ def admin_update_user(user_id):
 def admin_delete_user(user_id):
     if 'admin_id' not in session:
         return jsonify({'error': 'Unauthorized'}), 401
-    conn = sqlite3.connect('chat.db')
+    conn = connect_db()
     c = conn.cursor()
     c.execute('DELETE FROM users WHERE id = ?', (user_id,))
     c.execute('DELETE FROM messages WHERE sender_id = ? OR receiver_id = ?', (user_id, user_id))
@@ -751,7 +798,7 @@ def admin_update_permissions(user_id):
     if 'admin_id' not in session:
         return jsonify({'error': 'Unauthorized'}), 401
     data = request.get_json()
-    conn = sqlite3.connect('chat.db')
+    conn = connect_db()
     c = conn.cursor()
     c.execute('UPDATE users SET chat_enabled = ?, upload_enabled = ? WHERE id = ?',
               (1 if data.get('chat_enabled') else 0, 1 if data.get('upload_enabled') else 0, user_id))
@@ -763,7 +810,7 @@ def admin_update_permissions(user_id):
 def admin_get_messages():
     if 'admin_id' not in session:
         return jsonify({'error': 'Unauthorized'}), 401
-    conn = sqlite3.connect('chat.db')
+    conn = connect_db()
     c = conn.cursor()
     c.execute('SELECT * FROM messages ORDER BY timestamp DESC LIMIT 100')
     messages = []
@@ -784,7 +831,7 @@ def admin_get_messages():
 def admin_delete_message(msg_id):
     if 'admin_id' not in session:
         return jsonify({'error': 'Unauthorized'}), 401
-    conn = sqlite3.connect('chat.db')
+    conn = connect_db()
     c = conn.cursor()
     c.execute('DELETE FROM messages WHERE id = ?', (msg_id,))
     conn.commit()
@@ -796,7 +843,7 @@ def admin_update_settings():
     if 'admin_id' not in session:
         return jsonify({'error': 'Unauthorized'}), 401
     data = request.get_json()
-    conn = sqlite3.connect('chat.db')
+    conn = connect_db()
     c = conn.cursor()
     
     try:
@@ -805,7 +852,7 @@ def admin_update_settings():
         settings = ['default_user_status', 'max_file_size', 'allowed_image_types', 'allowed_video_types']
         for key in settings:
             if key in data:
-                c.execute('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', (key, str(data[key])))
+                c.execute('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', (key, str(data[key])))
         
         conn.commit()
         return jsonify({'success': True})
@@ -836,7 +883,7 @@ def admin_change_password():
     if not verify_password(admin['password'], current_password):
         return jsonify({'error': '当前密码不正确'}), 400
     
-    conn = sqlite3.connect('chat.db')
+    conn = connect_db()
     c = conn.cursor()
     c.execute('UPDATE admins SET password = ? WHERE id = ?',
               (generate_password_hash(new_password), admin['id']))
@@ -847,4 +894,4 @@ def admin_change_password():
 
 if __name__ == '__main__':
     init_db()
-    socketio.run(app, host='127.0.0.1', port=9999)
+    socketio.run(app, host='127.0.0.1', port=9999, allow_unsafe_werkzeug=True)
