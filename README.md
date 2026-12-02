@@ -1,4 +1,4 @@
-# 微信风格聊天社交软件 -- [✨星聊 Star Chat]
+# 龙哥 Dragon Chat
 
 一个基于 Flask + Socket.IO 开发的现代化聊天社交软件，支持文字、图片、视频消息，以及完整的好友关系管理功能。界面风格参考微信设计，提供流畅的聊天体验。
 > ![c](/starchat.png "c")
@@ -272,4 +272,4 @@ MIT License
 
 ---
 
-*✨ 星聊 Star Chat - 让沟通更简单*
+*龙哥 Dragon Chat - 让沟通更简单*

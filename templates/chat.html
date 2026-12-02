@@ -3,7 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>聊天软件</title>
+    <title>龙哥 Dragon Chat</title>
+    <link rel="icon" type="image/jpeg" href="{{ url_for('static', filename='img/dragon-chat-logo.jpg') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.5.1/socket.io.min.js"></script>
 </head>
@@ -11,7 +12,10 @@
     <div class="chat-container">
         <div class="sidebar">
             <div class="header">
-                <h2>消息  >✨星聊Star Chat</h2>
+                <h2>
+                    <img class="logo-icon" src="{{ url_for('static', filename='img/dragon-chat-logo.jpg') }}" alt="" width="28" height="28">
+                    龙哥 Dragon Chat
+                </h2>
                 <a href="/logout" class="logout">退出登录</a>
             </div>
             <div class="user-info" data-user-id="{{ user.id }}">
