@@ -1,14 +1,20 @@
+import hashlib
+import hmac
 import os
+import secrets
+import sqlite3
+import uuid
+from contextlib import closing
+from datetime import datetime
+
+import click
 from flask import Flask, render_template, request, redirect, url_for, session, jsonify, send_from_directory
 from flask_socketio import SocketIO, emit, join_room, leave_room
-import sqlite3
-import hashlib
-import uuid
-from datetime import datetime
+from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
 app = Flask(__name__, template_folder='../templates', static_folder='../static')
-app.config['SECRET_KEY'] = 'REMOVED'
+app.config['SECRET_KEY'] = os.environ.get('DRAGON_CHAT_SECRET_KEY') or secrets.token_urlsafe(32)
 app.config['UPLOAD_FOLDER'] = '../uploads'
 app.config['MAX_CONTENT_LENGTH'] = 50 * 1024 * 1024
 
@@ -66,19 +72,53 @@ def init_db():
     except:
         pass
     
-    c.execute('SELECT * FROM admins WHERE username = ?', ('admin',))
-    if not c.fetchone():
-        admin_id = str(uuid.uuid4())
-        admin_pwd = hashlib.sha256('REMOVED'.encode()).hexdigest()
-        c.execute('INSERT INTO admins (id, username, password, created_at) VALUES (?, ?, ?, ?)',
-                  (admin_id, 'admin', admin_pwd, datetime.now().isoformat()))
-        conn.commit()
-    
     conn.commit()
     conn.close()
 
-def hash_password(password):
-    return hashlib.sha256(password.encode()).hexdigest()
+
+@app.cli.command('set-admin-password')
+@click.password_option()
+def set_admin_password(password):
+    """Create the local admin account or reset its password."""
+    if len(password) < 12:
+        raise click.BadParameter('管理员密码至少需要 12 个字符。', param_hint='password')
+
+    init_db()
+    with closing(sqlite3.connect('chat.db')) as conn, conn:
+        conn.execute(
+            '''INSERT INTO admins (id, username, password, created_at)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT(username) DO UPDATE SET password = excluded.password''',
+            (str(uuid.uuid4()), 'admin', generate_password_hash(password), datetime.now().isoformat()),
+        )
+    click.echo('管理员密码已设置。')
+
+
+def uses_legacy_password_hash(stored_hash):
+    return len(stored_hash) == 64 and all(char in '0123456789abcdef' for char in stored_hash)
+
+
+def verify_password(stored_hash, password):
+    if not stored_hash or not isinstance(password, str):
+        return False
+    if uses_legacy_password_hash(stored_hash):
+        return hmac.compare_digest(stored_hash, hashlib.sha256(password.encode()).hexdigest())
+    return check_password_hash(stored_hash, password)
+
+
+def verify_login(account, password, *, is_admin=False):
+    if not account or not verify_password(account['password'], password):
+        return False
+
+    if uses_legacy_password_hash(account['password']):
+        table = 'admins' if is_admin else 'users'
+        with closing(sqlite3.connect('chat.db')) as conn, conn:
+            updated = conn.execute(
+                f'UPDATE {table} SET password = ? WHERE id = ? AND password = ?',
+                (generate_password_hash(password), account['id'], account['password']),
+            )
+            return updated.rowcount == 1
+    return True
 
 def get_user(username):
     conn = sqlite3.connect('chat.db')
@@ -110,7 +150,6 @@ def get_user_by_id(user_id):
         return {
             'id': user[0], 
             'username': user[1], 
-            'password': user[2], 
             'nickname': user[3],
             'status': user[4] if len(user) > 4 else 'pending',
             'created_at': user[5] if len(user) > 5 else None,
@@ -245,9 +284,8 @@ def login():
     if request.method == 'POST':
         username = request.form['username']
         password = request.form['password']
-        hashed_pwd = hash_password(password)
         user = get_user(username)
-        if user and user['password'] == hashed_pwd:
+        if verify_login(user, password):
             session['user_id'] = user['id']
             return redirect(url_for('index'))
         return render_template('login.html', error='用户名或密码错误')
@@ -264,7 +302,7 @@ def register():
             return render_template('register.html', error='用户名已存在')
 
         user_id = str(uuid.uuid4())
-        hashed_pwd = hash_password(password)
+        hashed_pwd = generate_password_hash(password)
         created_at = datetime.now().isoformat()
 
         conn = sqlite3.connect('chat.db')
@@ -419,8 +457,6 @@ def handle_send_message(data):
     content = data.get('content', '')
     file_type = data.get('file_type')
     file_url = data.get('file_url')
-
-    print(f'Sending message from {sender_id} to {receiver_id}: {content}')
 
     msg_id, timestamp = save_message(sender_id, receiver_id, content, file_type, file_url)
     
@@ -620,7 +656,7 @@ def admin_login():
         password = request.form.get('password')
         
         admin = get_admin(username)
-        if admin and admin['password'] == hashlib.sha256(password.encode()).hexdigest():
+        if verify_login(admin, password, is_admin=True):
             session['admin_id'] = admin['id']
             session['admin_username'] = admin['username']
             return redirect(url_for('admin_dashboard'))
@@ -648,24 +684,13 @@ def admin_dashboard():
 def admin_get_users():
     if 'admin_id' not in session:
         return jsonify({'error': 'Unauthorized'}), 401
-    conn = sqlite3.connect('chat.db')
-    c = conn.cursor()
-    c.execute('SELECT * FROM users ORDER BY created_at DESC')
-    users = []
-    for row in c.fetchall():
-        users.append({
-            'id': row[0],
-            'username': row[1],
-            'password': row[2],
-            'nickname': row[3],
-            'status': row[4] if len(row) > 4 else 'pending',
-            'created_at': row[5] if len(row) > 5 else None,
-            'chat_enabled': row[6] if len(row) > 6 else 1,
-            'upload_enabled': row[7] if len(row) > 7 else 1,
-            'avatar': row[8] if len(row) > 8 else None
-        })
-    conn.close()
-    return jsonify(users)
+    with closing(sqlite3.connect('chat.db')) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            '''SELECT id, username, nickname, status, created_at, chat_enabled, upload_enabled, avatar
+               FROM users ORDER BY created_at DESC'''
+        ).fetchall()
+    return jsonify([dict(row) for row in rows])
 
 @app.route('/api/admin/users/<user_id>')
 def admin_get_user(user_id):
@@ -801,20 +826,20 @@ def admin_change_password():
     if not current_password or not new_password:
         return jsonify({'error': '请填写所有字段'}), 400
     
-    if len(new_password) < 6:
-        return jsonify({'error': '新密码长度至少为6位'}), 400
+    if not isinstance(new_password, str) or len(new_password) < 12:
+        return jsonify({'error': '新密码至少需要 12 个字符'}), 400
     
     admin = get_admin(session.get('admin_username'))
     if not admin:
         return jsonify({'error': '管理员不存在'}), 404
     
-    if admin['password'] != hashlib.sha256(current_password.encode()).hexdigest():
+    if not verify_password(admin['password'], current_password):
         return jsonify({'error': '当前密码不正确'}), 400
     
     conn = sqlite3.connect('chat.db')
     c = conn.cursor()
     c.execute('UPDATE admins SET password = ? WHERE id = ?',
-              (hashlib.sha256(new_password.encode()).hexdigest(), admin['id']))
+              (generate_password_hash(new_password), admin['id']))
     conn.commit()
     conn.close()
     
@@ -822,4 +847,4 @@ def admin_change_password():
 
 if __name__ == '__main__':
     init_db()
-    socketio.run(app, debug=True, host='0.0.0.0', port=9999)
+    socketio.run(app, host='127.0.0.1', port=9999)

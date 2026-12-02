@@ -1,275 +1,133 @@
 # 龙哥 Dragon Chat
 
-一个基于 Flask + Socket.IO 开发的现代化聊天社交软件，支持文字、图片、视频消息，以及完整的好友关系管理功能。界面风格参考微信设计，提供流畅的聊天体验。
-> ![c](/starchat.png "c")
-> ![1](/1.png "1")
-## ✨ 功能特性
+[简体中文](#简体中文) · [English](#english)
 
-### 👤 用户功能
-- **用户注册/登录**：支持用户名密码注册登录，密码采用 SHA-256 加密
-- **头像上传**：支持自定义头像上传，显示圆形缩略图
-- **昵称管理**：支持修改昵称，聊天中显示昵称而非账号名
-- **消息发送**：支持文字、图片、视频消息
-- **表情功能**：丰富的 emoji 表情选择器，6大分类
-- **实时聊天**：基于 WebSocket 的实时消息推送
-- **消息预览**：好友列表显示最后一条消息预览
+<img src="static/img/dragon-chat-logo.jpg" alt="龙哥 Dragon Chat Logo" width="96" height="96">
 
-### 💬 聊天界面
-- **微信风格对话**：左边显示接收消息，右边显示发送消息
-- **头像显示**：双方头像都清晰显示，形成完整对话流
-- **绿色背景**：微信风格的绿色方格纹理背景
-- **气泡样式**：发送消息绿色气泡，接收消息白色气泡
-- **即时刷新**：发送消息后立即刷新显示对话流
+## 简体中文
 
-### 👥 社交好友功能
-- **好友搜索**：支持按用户名/昵称搜索用户
-- **好友请求**：发送、接受、拒绝好友请求
-- **好友列表**：展示好友列表及最后消息预览
-- **好友删除**：长按好友列表项弹出删除菜单
-- **请求提示**：实时红点提示待处理请求数量
+### 项目介绍
 
-### 🔧 管理员功能
-- **管理员登录**：独立的管理员登录入口，仅管理员可登录
-- **用户管理**：查看、编辑、删除用户
-- **权限控制**：管理用户聊天权限、上传权限
-- **状态管理**：设置用户注册状态（pending/active）
-- **密码修改**：管理员支持修改密码
-- **消息管理**：查看和删除消息记录
+龙哥 Dragon Chat 是一款可在本地运行的网页聊天应用，基于 Flask、Flask-SocketIO 和 SQLite。用户可以在桌面或手机浏览器中添加好友、实时聊天和发送图片或视频。
 
-### 🎨 界面设计
-- **科技感登录页**：渐变背景、公告栏、现代化表单设计
-- **响应式布局**：适配桌面端和移动端
-- **绿色主题**：微信风格的绿色配色方案
-- **平滑动画**：按钮悬停效果、过渡动画
+### 功能列表
 
-## 🛠️ 技术栈
+- **账号与个人资料**：注册、登录、修改昵称和上传头像。
+- **好友管理**：按用户名或昵称搜索，发送、接受或拒绝好友请求，删除好友。
+- **实时私聊**：发送文字、表情、图片和视频，查看聊天记录和最近一条消息的预览。
+- **管理后台**：管理用户、账号状态、聊天和上传权限，并查看或删除消息。
 
-| 分类 | 技术 | 版本 |
-|------|------|------|
-| 后端框架 | Flask | 2.x |
-| 实时通信 | Flask-SocketIO | 5.x |
-| 数据库 | SQLite | 内置 |
-| 前端 | HTML5 / CSS3 / JavaScript | - |
-| 文件上传 | Werkzeug | 内置 |
-| 异步驱动 | Eventlet | 0.33.x |
+### 安装与启动
 
-## 🚀 快速开始
+需要 Git 和 Python 3.11（已验证）。可以在 VS Code 的终端执行以下命令。
 
-### 环境要求
-- Python 3.8+
-- pip 包管理工具
+1. 克隆仓库并进入项目目录。
 
-### 安装依赖
+   ```sh
+   git clone https://github.com/Cyrus-2727/Star-Chat.git
+   cd Star-Chat
+   ```
 
-```bash
-# 进入项目目录
-cd backend
+2. 创建虚拟环境，安装依赖，然后从 `backend` 目录启动服务。
 
-# 安装依赖
-pip install flask flask-socketio eventlet
-```
+   **Windows PowerShell**
 
-### 启动服务
+   ```powershell
+   py -3.11 -m venv .venv
+   .\.venv\Scripts\python.exe -m pip install flask flask-socketio eventlet
+   Set-Location backend
+   ..\.venv\Scripts\python.exe app.py
+   ```
 
-```bash
-# 进入后端目录
-cd backend
+   **macOS / Linux**
 
-# 启动开发服务器
-python app.py
-```
+   ```sh
+   python3.11 -m venv .venv
+   .venv/bin/python -m pip install flask flask-socketio eventlet
+   cd backend
+   ../.venv/bin/python app.py
+   ```
 
-服务将在 `http://localhost:9999` 启动。
+3. 打开[登录页](http://127.0.0.1:9999/login)。保持终端运行，按 `Ctrl+C` 停止服务。如果 `9999` 端口已被占用，可修改 `backend/app.py` 中的端口，并在浏览器中使用对应端口。
 
-### 访问地址
+从 `backend` 目录启动时，应用使用 `backend/chat.db` 存储账号和消息，上传的媒体保存在 `uploads/`。实时聊天页面通过 CDN 加载 Socket.IO 浏览器客户端。
 
-| 页面 | URL |
-|------|-----|
-| 用户登录 | http://localhost:9999/login |
-| 用户注册 | http://localhost:9999/register |
-| 管理员登录 | http://localhost:9999/admin/login |
+数据库和上传文件只保存在本地，Git 会忽略它们。启动时会生成随机会话密钥。如需在重启后保留登录会话，请在环境变量 `DRAGON_CHAT_SECRET_KEY` 中提供自己生成的随机密钥。
 
-## 📁 项目结构
+### 使用说明
 
-```
-CODE TARE/
-├── backend/
-│   └── app.py                 # 后端主程序（路由、数据库、API）
-├── templates/                 # HTML模板
-│   ├── chat.html              # 聊天界面
-│   ├── login.html             # 用户登录页（科技感设计）
-│   ├── register.html          # 用户注册页
-│   ├── admin.html             # 管理后台
-│   └── admin_login.html       # 管理员登录页
-├── static/                    # 静态资源
-│   ├── css/
-│   │   └── style.css          # 样式文件（微信风格）
-│   └── js/
-│       └── chat.js            # 前端聊天逻辑
-├── uploads/                   # 上传文件存储目录
-├── chat.db                    # SQLite数据库文件
-└── README.md                  # 项目说明文档
-```
+1. 打开[注册页](http://127.0.0.1:9999/register)，填写用户名、昵称和密码。已有账号可以直接打开[登录页](http://127.0.0.1:9999/login)。
+2. 在聊天页选择 **添加好友**，搜索对方的用户名或昵称并发送请求。对方在 **好友请求** 中接受后，双方即可从 **好友** 列表打开对话。
+3. 在输入框输入文字，点击 **发送**。使用表情按钮添加表情，或点击回形针选择图片或视频。
+4. 想在同一台电脑测试双人聊天，可以用普通窗口和无痕窗口分别注册两个测试账号。
 
-## 🔌 API 接口
+如需使用管理后台，先在 `backend` 目录中运行下面的命令，按提示设置至少 12 个字符的密码。命令可创建或重置 `admin` 账号，然后前往[管理员登录页](http://127.0.0.1:9999/admin/login)。
 
-### 用户接口
+- Windows PowerShell · `..\.venv\Scripts\python.exe -m flask --app app set-admin-password`
+- macOS / Linux · `../.venv/bin/python -m flask --app app set-admin-password`
 
-| 接口 | 方法 | 说明 |
-|------|------|------|
-| `/api/users` | GET | 获取用户列表 |
-| `/api/user/nickname` | PUT | 修改昵称 |
-| `/api/avatar` | POST | 上传头像 |
-| `/api/avatar` | GET | 获取当前用户头像 |
+## English
 
-### 好友接口
+### Project overview
 
-| 接口 | 方法 | 说明 |
-|------|------|------|
-| `/api/friends` | GET | 获取好友列表 |
-| `/api/friend-requests` | GET | 获取好友请求列表 |
-| `/api/friend-requests/count` | GET | 获取请求数量（红点提示） |
-| `/api/friend-requests/{id}/accept` | POST | 接受好友请求 |
-| `/api/friend-requests/{id}/reject` | POST | 拒绝好友请求 |
-| `/api/friends/{id}` | DELETE | 删除好友 |
-| `/api/search-users?q=keyword` | GET | 搜索用户 |
+Dragon Chat is a web chat app you can run locally. It uses Flask, Flask-SocketIO, and SQLite. Users can add friends, chat in real time, and share images and videos from a desktop or mobile browser.
 
-### 消息接口
+### Features
 
-| 接口 | 方法 | 说明 |
-|------|------|------|
-| `/api/messages/{receiver_id}` | GET | 获取与指定用户的消息 |
-| `/api/upload` | POST | 上传图片/视频 |
+- **Accounts and profiles**: Register, sign in, change your display name, and upload an avatar.
+- **Friends**: Search by username or display name, send, accept, or reject requests, and remove friends.
+- **Real-time direct messages**: Send text, emoji, images, and videos. View chat history and previews of the latest message.
+- **Admin dashboard**: Manage users, account status, and chat and upload permissions. View or delete messages.
 
-### Socket.IO 事件
+### Installation and startup
 
-| 事件 | 说明 |
-|------|------|
-| `send_message` | 发送消息 |
-| `receive_message` | 接收消息 |
-| `send_friend_request` | 发送好友请求 |
-| `friend_request_notification` | 好友请求通知 |
-| `friend_request_accepted` | 好友请求接受通知 |
+Install Git and Python 3.11 (the tested version). You can run these commands in the VS Code terminal.
 
-## 🔐 管理员说明
+1. Clone the repository and enter the project folder.
 
-### 默认管理员账号
+   ```sh
+   git clone https://github.com/Cyrus-2727/Star-Chat.git
+   cd Star-Chat
+   ```
 
-| 字段 | 值 |
-|------|-----|
-| 用户名 | `admin` |
-| 密码 | `REMOVED` |
+2. Create a virtual environment, install the dependencies, and start the server from `backend`.
 
-### 管理员功能
+   **Windows PowerShell**
 
-1. **用户管理**：查看所有用户，支持编辑用户昵称、状态、权限
-2. **权限控制**：开启/关闭用户聊天权限、文件上传权限
-3. **状态管理**：设置用户注册状态（pending/active）
-4. **密码修改**：管理员可修改自己的密码
-5. **消息管理**：查看和删除系统消息
+   ```powershell
+   py -3.11 -m venv .venv
+   .\.venv\Scripts\python.exe -m pip install flask flask-socketio eventlet
+   Set-Location backend
+   ..\.venv\Scripts\python.exe app.py
+   ```
 
-## 📱 响应式设计
+   **macOS / Linux**
 
-- **桌面端**：完整的双栏布局，左侧好友列表，右侧聊天区域
-- **移动端**：自适应布局，支持触控操作
+   ```sh
+   python3.11 -m venv .venv
+   .venv/bin/python -m pip install flask flask-socketio eventlet
+   cd backend
+   ../.venv/bin/python app.py
+   ```
 
-## 🗄️ 数据库结构
+3. Open the [login page](http://127.0.0.1:9999/login). Keep the terminal open while the server is running. Press `Ctrl+C` to stop it. If port `9999` is in use, change the port in `backend/app.py` and use the same port in your browser.
 
-### users 表
+When you start the server from `backend`, the app stores accounts and messages in `backend/chat.db` and uploaded media in `uploads/`. The chat page loads the Socket.IO browser client from a CDN.
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| id | TEXT | 用户唯一标识（UUID） |
-| username | TEXT | 用户名（唯一） |
-| password | TEXT | SHA-256 加密后的密码 |
-| nickname | TEXT | 用户昵称 |
-| avatar | TEXT | 头像URL |
-| status | TEXT | 注册状态（pending/active） |
-| chat_enabled | INTEGER | 聊天权限（1/0） |
-| upload_enabled | INTEGER | 上传权限（1/0） |
-| created_at | TEXT | 创建时间 |
+The database and uploads stay local and are ignored by Git. The app generates a random session key at startup. To keep sessions valid across restarts, set `DRAGON_CHAT_SECRET_KEY` to your own randomly generated secret in the environment.
 
-### messages 表
+### How to use
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| id | TEXT | 消息唯一标识（UUID） |
-| sender_id | TEXT | 发送者ID |
-| receiver_id | TEXT | 接收者ID |
-| content | TEXT | 消息内容 |
-| file_type | TEXT | 文件类型（image/video） |
-| file_url | TEXT | 文件URL |
-| timestamp | TEXT | 发送时间 |
+1. Open the [registration page](http://127.0.0.1:9999/register) and enter a username, display name, and password. If you already have an account, use the [login page](http://127.0.0.1:9999/login).
+2. In the chat sidebar, select **添加好友** (Add Friends), search for the other user's username or display name, and send a request. After they accept it under **好友请求** (Friend Requests), either user can open the conversation from **好友** (Friends).
+3. Enter a message and select **发送** (Send). Use the emoji button to insert an emoji or the paperclip to select an image or video.
+4. To try a conversation on one computer, register two test accounts using a regular browser window and a private window.
 
-### friendships 表
+To use the admin dashboard, run the matching command from `backend` and enter a password of at least 12 characters when prompted. This creates or resets the `admin` account. Then open the [admin login page](http://127.0.0.1:9999/admin/login).
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| id | TEXT | 关系唯一标识（UUID） |
-| user1_id | TEXT | 用户1ID |
-| user2_id | TEXT | 用户2ID |
-| created_at | TEXT | 创建时间 |
+- Windows PowerShell · `..\.venv\Scripts\python.exe -m flask --app app set-admin-password`
+- macOS / Linux · `../.venv/bin/python -m flask --app app set-admin-password`
 
-### friend_requests 表
+## 许可证 / License
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| id | TEXT | 请求唯一标识（UUID） |
-| sender_id | TEXT | 发送者ID |
-| receiver_id | TEXT | 接收者ID |
-| status | TEXT | 状态（pending/accepted/rejected） |
-| created_at | TEXT | 创建时间 |
-
-### admins 表
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| id | TEXT | 管理员唯一标识（UUID） |
-| username | TEXT | 管理员用户名（唯一） |
-| password | TEXT | SHA-256 加密后的密码 |
-| created_at | TEXT | 创建时间 |
-
-## ⚠️ 注意事项
-
-1. **端口占用**：确保端口 9999 未被占用，如被占用可修改 `app.py` 中的端口配置
-2. **文件存储**：上传的文件存储在 `uploads/` 目录下，请确保该目录存在且有写入权限
-3. **密码安全**：生产环境请修改默认管理员密码，并使用 HTTPS 协议
-4. **数据库备份**：定期备份 `chat.db` 文件以防数据丢失
-5. **Eventlet 警告**：Eventlet 已弃用，生产环境建议迁移到其他异步框架
-
-## 📄 许可证
-
-MIT License
-
----
-
-## 📊 功能完成度
-
-| 功能模块 | 状态 | 说明 |
-|----------|------|------|
-| 用户注册/登录 | ✅ | 完成 |
-| 头像上传 | ✅ | 完成 |
-| 昵称管理 | ✅ | 完成 |
-| 文字消息 | ✅ | 完成 |
-| 图片消息 | ✅ | 完成 |
-| 视频消息 | ✅ | 完成 |
-| 表情功能 | ✅ | 完成（6大分类） |
-| 好友搜索 | ✅ | 完成 |
-| 好友请求 | ✅ | 完成 |
-| 好友列表 | ✅ | 完成（带消息预览） |
-| 好友删除 | ✅ | 完成（长按弹出） |
-| 红点提示 | ✅ | 完成 |
-| 管理员登录 | ✅ | 完成 |
-| 用户管理 | ✅ | 完成 |
-| 权限控制 | ✅ | 完成 |
-| 密码修改 | ✅ | 完成 |
-| 微信风格界面 | ✅ | 完成 |
-| 响应式设计 | ✅ | 完成 |
-
-**项目状态**：✅ 稳定运行
-
-如有问题或建议，欢迎反馈！
-
----
-
-*龙哥 Dragon Chat - 让沟通更简单*
+[MIT](LICENSE)

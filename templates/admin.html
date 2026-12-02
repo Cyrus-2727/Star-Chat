@@ -859,8 +859,8 @@
                 return;
             }
 
-            if (newPassword.length < 6) {
-                document.getElementById('passwordError').textContent = '新密码长度至少为6位';
+            if (newPassword.length < 12) {
+                document.getElementById('passwordError').textContent = '新密码至少需要 12 个字符';
                 document.getElementById('passwordError').style.display = 'block';
                 return;
             }
